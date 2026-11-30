@@ -1,0 +1,80 @@
+name: Build and deploy AGE recovery utility
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout pinned upstream source
+        uses: actions/checkout@v4
+        with:
+          repository: MarinX/agewasm
+          ref: ef809195f68223fe204798bccd0a307a42a5d5e8
+          path: upstream
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+          cache: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Set up PNPM
+        uses: pnpm/action-setup@v4
+        with:
+          version: '10.11.0'
+          run_install: false
+
+      - name: Build pinned AGE source
+        working-directory: upstream
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          go mod download
+          go mod verify
+          mkdir -p vendor
+          cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" vendor/
+          GOOS=js GOARCH=wasm go build -mod=readonly -o vendor/age.wasm
+          pnpm install --frozen-lockfile
+          # Preserve the public-key sharing link under the Pages project path.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('src/main.js')
+          s = p.read_text()
+          old = '`/?pubkey=${keys.publicKey}`'
+          new = '`?pubkey=${keys.publicKey}`'
+          if s.count(old) != 1:
+              raise SystemExit('Unexpected upstream public-key link')
+          p.write_text(s.replace(old, new))
+          PY
+          pnpm run build --base=/StockMatterz-Recovery/
+          cp LICENSE dist/LICENSE
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: upstream/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
